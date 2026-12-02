@@ -9,6 +9,7 @@
 """
 from __future__ import annotations
 
+import logging
 import os
 from pathlib import Path
 from typing import Literal
@@ -18,6 +19,8 @@ from pydantic import BaseModel
 
 # YAML-профили лежат в configs/ рядом с python-пакетом config/ (модуль config.py)
 CONFIG_DIR = Path(__file__).parent.parent / "configs"
+
+log = logging.getLogger(__name__)
 
 
 class AppConfig(BaseModel):
@@ -75,6 +78,7 @@ def load_config(name: str | None = None) -> AppConfig:
     """
     name = name or os.getenv("APP_CONFIG", "android.local")
     path = CONFIG_DIR / f"{name}.yaml"
+    log.info("load_config: path=%s (exists=%s)", path, path.exists())
 
     raw: dict = {}
     if path.exists():
