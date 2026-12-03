@@ -37,14 +37,25 @@ class AppiumServerError(RuntimeError):
     """Не удалось поднять локальный Appium-сервер."""
 
 
-def is_appium_responsive(base_url: str, timeout: float = 2.0) -> bool:
+def is_appium_responsive(
+    base_url: str,
+    token: str = "",
+    timeout: float = 2.0,
+) -> bool:
     """True, если на {base_url}/status отвечает валидный сервер.
 
     base_url — полный адрес сервера с base path (например,
     http://farm:4444/wd/hub); /status клеится к нему целиком.
+    token (если задан) отправляется как «Authorization: Bearer <token>» —
+    так требуют гейтвеи/фермы; для локального Appium не нужен.
     """
+    headers = {"Authorization": f"Bearer {token}"} if token else {}
     try:
-        resp = requests.get(f"{base_url.rstrip('/')}/status", timeout=timeout)
+        resp = requests.get(
+            f"{base_url.rstrip('/')}/status",
+            headers=headers,
+            timeout=timeout,
+        )
     except requests.RequestException:
         return False
     return resp.ok
@@ -57,10 +68,10 @@ def _is_port_in_use(host: str, port: int) -> bool:
         return sock.connect_ex((host, port)) == 0
 
 
-def _wait_until_ready(base_url: str, timeout_s: float) -> bool:
+def _wait_until_ready(base_url: str, timeout_s: float, token: str = "") -> bool:
     deadline = time.monotonic() + timeout_s
     while time.monotonic() < deadline:
-        if is_appium_responsive(base_url):
+        if is_appium_responsive(base_url, token=token):
             return True
         time.sleep(POLL_INTERVAL_S)
     return False
@@ -81,10 +92,12 @@ class ManagedAppiumServer:
     def __init__(
         self,
         base_url: str,
+        token: str = "",
         session_override: bool = False,
         log_level: str = "info",
     ):
         self.base_url = base_url.rstrip("/")
+        self.token = token
         parsed = urlparse(self.base_url)
         self.address = parsed.hostname or "127.0.0.1"
         self.port = parsed.port or DEFAULT_PORT
@@ -109,15 +122,18 @@ class ManagedAppiumServer:
         прошла → честная ошибка про remote_url, а не про локальный `appium`
         в PATH (бинарник на runner'е и не должен стоять).
         """
-        if is_appium_responsive(self.base_url):
+        if is_appium_responsive(self.base_url, token=self.token):
             log.info("Appium уже доступен на %s — используем внешний сервер", self.base_url)
             return False
 
         if self.is_remote:
+            hint = ""
+            if self.token:
+                hint = " Если ошибка повторяется — проверьте срок действия токена."
             raise AppiumServerError(
                 f"Удалённый Appium-сервер {self.base_url} недоступен "
-                f"(проба GET {self.base_url}/status не прошла). "
-                "Проверьте сеть/доступы фермы и base path в remote_url."
+                f"(проба GET {self.base_url}/status не прошла)."
+                f"{hint} Проверьте сеть/доступы фермы и base path в remote_url."
             )
 
         if not shutil.which("appium"):
@@ -154,7 +170,7 @@ class ManagedAppiumServer:
                 stderr=subprocess.DEVNULL,
             )
 
-        if not _wait_until_ready(self.base_url, STATUS_WAIT_TIMEOUT_S):
+        if not _wait_until_ready(self.base_url, STATUS_WAIT_TIMEOUT_S, token=self.token):
             self.stop()
             hint = ""
             if _is_port_in_use(self.address, self.port):

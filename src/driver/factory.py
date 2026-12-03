@@ -4,7 +4,9 @@ from __future__ import annotations
 from appium import webdriver
 from appium.options.android import UiAutomator2Options
 from appium.options.ios import XCUITestOptions
+from selenium.webdriver.remote.client_config import AuthType
 
+from appium.webdriver.webdriver import AppiumClientConfig
 from config.config import AppConfig
 
 
@@ -39,7 +41,23 @@ def _to_options(cfg: AppConfig):
 
 
 def create_driver(cfg: AppConfig):
-    """Создаёт и возвращает driver, подключённый к Appium-серверу."""
+    """Создаёт и возвращает driver, подключённый к Appium-серверу.
+
+    Если cfg.access_token задан — во все HTTP-запросы сессии добавляется
+    «Authorization: Bearer <token>» (AppiumClientConfig, AuthType.BEARER):
+    гейтвей/ферма пропускает команды только с ним, без него /status может
+    отвечать 401 — и сессия не создаётся.
+    """
     options = _to_options(cfg)
-    driver = webdriver.Remote(cfg.remote_url, options=options)
+    if cfg.access_token:
+        client_config = AppiumClientConfig(
+            remote_server_addr=cfg.remote_url,
+            auth_type=AuthType.BEARER,
+            token=cfg.access_token,
+        )
+        driver = webdriver.Remote(
+            cfg.remote_url, options=options, client_config=client_config
+        )
+    else:
+        driver = webdriver.Remote(cfg.remote_url, options=options)
     return driver

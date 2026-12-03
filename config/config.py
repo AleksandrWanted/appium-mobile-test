@@ -32,6 +32,11 @@ class AppConfig(BaseModel):
     device_name: str = ""
     udid: str | None = None
     remote_url: str = "http://127.0.0.1:4723"
+    # Bearer-токен фермы/гейтвея (Authorization: Bearer ...) для remote_url.
+    # Пустая строка — авторизация не нужна (локальный Appium). Берётся из
+    # переменной ACCESS_TOKEN (генерит CI или указывает пользователь); в YAML
+    # не заносится — секрет, в git не хранится.
+    access_token: str = ""
     # Доп. возможности, общие для обеих платформ
     no_reset: bool = True
     full_reset: bool = False
@@ -60,12 +65,17 @@ def _env_overrides() -> dict[str, str]:
     Имена переменных строятся из полей AppConfig (APPIUM_UDID, APPIUM_REMOTE_URL
     и т.д.). Типы приводить не нужно — pydantic сам сделает '300' → int,
     'true' → bool при валидации модели.
+    Исключение — ACCESS_TOKEN: внешний секрет фермы (генерит CI или задаёт
+    пользователь), имя не в APPIUM_*-семействе.
     """
     overrides = {}
     for field in AppConfig.model_fields:
         value = os.getenv(f"APPIUM_{field.upper()}")
         if value:
             overrides[field] = value
+    token = os.getenv("ACCESS_TOKEN")
+    if token:
+        overrides["access_token"] = token
     return overrides
 
 
