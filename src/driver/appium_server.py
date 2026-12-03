@@ -1,9 +1,11 @@
-"""Управление локальным Appium-сервером из фикстур pytest.
+"""Управление Appium-сервером из фикстур pytest.
 
-`ManagedAppiumServer.ensure_running()` проверяет доступность сервера и, если
-тот не отвечает, поднимает собственный процесс `appium server`. Внешний сервер,
-запущенный пользователем или CI, не помечается как управляемый и не трогается
-при teardown.
+`ManagedAppiumServer.ensure_running()` проверяет доступность сервера по полному
+remote_url (включая base path) и, если тот не отвечает, поднимает собственный
+процесс `appium server` — но только когда remote_url указывает на локальную
+машину. Внешний сервер (ручной запуск, CI-entrypoint, ферма) не помечается как
+управляемый и не трогается при teardown; для удалённых хостов своё не поднимается —
+недоступность падает сразу с честной ошибкой про remote_url.
 """
 from __future__ import annotations
 
@@ -13,6 +15,7 @@ import socket
 import subprocess
 import time
 from pathlib import Path
+from urllib.parse import urlparse
 
 import requests
 
@@ -20,6 +23,8 @@ log = logging.getLogger(__name__)
 
 # Стандартный порт Appium; реальный берётся из remote_url конфига.
 DEFAULT_PORT = 4723
+# Хосты, для которых имеет смысл поднимать свой сервер локально.
+LOCAL_HOSTS = ("127.0.0.1", "localhost", "::1")
 # Сколько ждать готовности своего процесса.
 STATUS_WAIT_TIMEOUT_S = 60
 POLL_INTERVAL_S = 0.5
@@ -33,7 +38,11 @@ class AppiumServerError(RuntimeError):
 
 
 def is_appium_responsive(base_url: str, timeout: float = 2.0) -> bool:
-    """True, если на {base_url}/status отвечает валидный сервер."""
+    """True, если на {base_url}/status отвечает валидный сервер.
+
+    base_url — полный адрес сервера с base path (например,
+    http://farm:4444/wd/hub); /status клеится к нему целиком.
+    """
     try:
         resp = requests.get(f"{base_url.rstrip('/')}/status", timeout=timeout)
     except requests.RequestException:
@@ -58,39 +67,58 @@ def _wait_until_ready(base_url: str, timeout_s: float) -> bool:
 
 
 class ManagedAppiumServer:
-    """Локальный Appium-сервер, поднятый фикстурой и остановленный в teardown.
+    """Appium-сервер: проба доступности, при нужде — локальный подъём.
+
+    base_url передаётся целиком (scheme://host[:port][/base-path]) из remote_url
+    конфига: проба /status ходит именно на него, путь не теряется (раньше
+    urlparse выбрасывал base path, и ферма с /wd/hub не пробивалась).
 
     Гарантии: (1) сервер отвечает при выдаче driver'а, (2) поднятый нами
-    процесс остановлен после сессии; внешний сервер не трогается.
+    процесс остановлен после сессии; внешний сервер (и ферма) не трогаются.
+    Свой сервер поднимается только для локальных хостов (LOCAL_HOSTS).
     """
 
     def __init__(
         self,
-        address: str = "127.0.0.1",
-        port: int = DEFAULT_PORT,
+        base_url: str,
         session_override: bool = False,
         log_level: str = "info",
     ):
-        self.address = address
-        self.port = port
+        self.base_url = base_url.rstrip("/")
+        parsed = urlparse(self.base_url)
+        self.address = parsed.hostname or "127.0.0.1"
+        self.port = parsed.port or DEFAULT_PORT
         self.session_override = session_override
         self.log_level = log_level
         self.process: subprocess.Popen | None = None
         self._log_path: Path | None = None
 
     @property
-    def base_url(self) -> str:
-        return f"http://{self.address}:{self.port}"
+    def is_remote(self) -> bool:
+        """True для удалённого хоста (ферма): свой сервер не поднимаем никогда."""
+        return self.address not in LOCAL_HOSTS
 
     @property
     def log_path(self) -> Path | None:
         return self._log_path
 
     def ensure_running(self) -> bool:
-        """Удостовериться, что сервер отвечает. Возвращает True, если подняли сами."""
+        """Удостовериться, что сервер отвечает. Возвращает True, если подняли сами.
+
+        Для удалённого хоста (ферма) свой сервер не запускается: проба не
+        прошла → честная ошибка про remote_url, а не про локальный `appium`
+        в PATH (бинарник на runner'е и не должен стоять).
+        """
         if is_appium_responsive(self.base_url):
             log.info("Appium уже доступен на %s — используем внешний сервер", self.base_url)
             return False
+
+        if self.is_remote:
+            raise AppiumServerError(
+                f"Удалённый Appium-сервер {self.base_url} недоступен "
+                f"(проба GET {self.base_url}/status не прошла). "
+                "Проверьте сеть/доступы фермы и base path в remote_url."
+            )
 
         if not shutil.which("appium"):
             raise AppiumServerError(
@@ -132,7 +160,7 @@ class ManagedAppiumServer:
             if _is_port_in_use(self.address, self.port):
                 hint = (
                     f"\nПодсказка: порт {self.port} занят другим процессом — "
-                    "проверьте `lsof -i :{port}`."
+                    f"проверьте `lsof -i :{self.port}`.\n"
                 )
             log_tail = ""
             if self._log_path.exists():
@@ -140,12 +168,6 @@ class ManagedAppiumServer:
             raise AppiumServerError(
                 f"Appium-сервер не поднялся за {STATUS_WAIT_TIMEOUT_S} c на {self.base_url}.\n"
                 f"{hint}"
-                f"Хвост лога: {log_tail}"
-            )
-            if self._log_path.exists():
-                log_tail = "\n".join(self._log_path.read_text(encoding="utf-8").splitlines()[-30:])
-            raise AppiumServerError(
-                f"Appium-сервер не поднялся за {STATUS_WAIT_TIMEOUT_S} c на {self.base_url}.\n"
                 f"Хвост лога: {log_tail}"
             )
 
