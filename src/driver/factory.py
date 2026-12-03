@@ -47,17 +47,21 @@ def create_driver(cfg: AppConfig):
     «Authorization: Bearer <token>» (AppiumClientConfig, AuthType.BEARER):
     гейтвей/ферма пропускает команды только с ним, без него /status может
     отвечать 401 — и сессия не создаётся.
+
+    Если cfg.insecure_tls — проверка TLS-сертификата сервера отключается
+    (cert_reqs=CERT_NONE в urllib3-pool): нужно для гейтвеев с корпоративным
+    или самоподписанным сертификатом, который клиент не может верифицировать
+    (нет корневого CA в trust-store runner'а). Штатный механизм ClientConfig.
     """
     options = _to_options(cfg)
+    client_config = AppiumClientConfig(
+        remote_server_addr=cfg.remote_url,
+        ignore_certificates=cfg.insecure_tls,
+    )
     if cfg.access_token:
-        client_config = AppiumClientConfig(
-            remote_server_addr=cfg.remote_url,
-            auth_type=AuthType.BEARER,
-            token=cfg.access_token,
-        )
-        driver = webdriver.Remote(
-            cfg.remote_url, options=options, client_config=client_config
-        )
-    else:
-        driver = webdriver.Remote(cfg.remote_url, options=options)
+        client_config.auth_type = AuthType.BEARER
+        client_config.token = cfg.access_token
+    driver = webdriver.Remote(
+        cfg.remote_url, options=options, client_config=client_config
+    )
     return driver

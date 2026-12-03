@@ -37,6 +37,11 @@ class AppConfig(BaseModel):
     # переменной ACCESS_TOKEN (генерит CI или указывает пользователь); в YAML
     # не заносится — секрет, в git не хранится.
     access_token: str = ""
+    # Отключить проверку TLS-сертификата фермы/гейтвея при создании сессии.
+    # Нужно, когда у гейтвея корпоративный/самоподписанный сертификат, который
+    # runner не может верифицировать (нет корневого CA в trust-store). Штатная
+    # опция ClientConfig (cert_reqs=CERT_NONE). Локальный Appium не затрагивает.
+    insecure_tls: bool = False
     # Доп. возможности, общие для обеих платформ
     no_reset: bool = True
     full_reset: bool = False
