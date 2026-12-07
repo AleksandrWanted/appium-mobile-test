@@ -6,6 +6,7 @@ import logging
 from appium import webdriver
 from appium.options.android import UiAutomator2Options
 from appium.options.ios import XCUITestOptions
+from selenium.common.exceptions import WebDriverException
 from selenium.webdriver.remote.client_config import AuthType
 
 from appium.webdriver.webdriver import AppiumClientConfig
@@ -66,13 +67,33 @@ def create_driver(cfg: AppConfig):
     if cfg.access_token:
         client_config.auth_type = AuthType.BEARER
         client_config.token = cfg.access_token
+
     log.info(
         "create_driver: url=%s bearer=%s tls_verify=%s",
         cfg.remote_url,
         f"yes (len={len(cfg.access_token)})" if cfg.access_token else "NO — Authorization не будет отправлен",
         cfg.verify_tls,
     )
-    driver = webdriver.Remote(
-        cfg.remote_url, options=options, client_config=client_config
-    )
+    try:
+        driver = webdriver.Remote(
+            cfg.remote_url, options=options, client_config=client_config
+        )
+    except WebDriverException as exc:
+        # 401 'Authorization Required' имел две неотличимые причины: заголовок
+        # вообще не отправлялся (токен не доехал в переменные джобы) или был
+        # отклонён фермой. В Norseитках diffа на bearer прямо в текст ошибки,
+        # чтобы диагноз читался в CI-отчёте без настройки логирования.
+        hint = ""
+        if not cfg.access_token:
+            hint = (
+                "\nПодсказка: access_token пуст — Authorization-заголовок НЕ отправлялся. "
+                "Проверьте, что переменная ACCESS_TOKEN задана в CI/CD variables и доступна джобе "
+                "(protected-переменные не выдаются на unprotected-ветках)."
+            )
+        else:
+            hint = (
+                f"\nПодсказка: Bearer-токен отправлялся (len={len(cfg.access_token)}), но сервер его отклонил. "
+                "Проверьте срок действия токена и то, что гейтвей ожидает именно Bearer-auth."
+            )
+        raise WebDriverException(f"{exc.msg}{hint}") from exc
     return driver
