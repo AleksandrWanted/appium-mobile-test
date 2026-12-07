@@ -72,15 +72,23 @@ def _env_overrides() -> dict[str, str]:
     и т.д.). Типы приводить не нужно — pydantic сам сделает '300' → int,
     'true' → bool при валидации модели.
     Исключение — ACCESS_TOKEN: внешний секрет фермы (генерит CI или задаёт
-    пользователь), имя не в APPIUM_*-семействе.
+    пользователь), имя не в APPIUM_*-семействе. Поле access_token исключено
+    из generic-цикла: фарм-токен задаётся только ACCESS_TOKEN, чтобы случайно
+    заданная APPIUM-переменная не перекрыла настоящий секрет (молчаливое
+    перекрытие — источник трудноотладываемых 401). Токен чистится от
+    случайных кавычек/пробелов — частая ошибка при передаче секретов из
+    CI-переменных и чтения из файлов.
     """
     overrides = {}
     for field in AppConfig.model_fields:
+        if field == "access_token":
+            continue  # задаётся только через ACCESS_TOKEN — см. docstring
         value = os.getenv(f"APPIUM_{field.upper()}")
         if value:
             overrides[field] = value
     token = os.getenv("ACCESS_TOKEN")
     if token:
+        token = token.strip().strip("\"'").strip()
         overrides["access_token"] = token
     return overrides
 
