@@ -48,15 +48,16 @@ def create_driver(cfg: AppConfig):
     гейтвей/ферма пропускает команды только с ним, без него /status может
     отвечать 401 — и сессия не создаётся.
 
-    Если cfg.insecure_tls — проверка TLS-сертификата сервера отключается
+    Если cfg.verify_tls=false — проверка TLS-сертификата сервера отключается
     (cert_reqs=CERT_NONE в urllib3-pool): нужно для гейтвеев с корпоративным
     или самоподписанным сертификатом, который клиент не может верифицировать
-    (нет корневого CA в trust-store runner'а). Штатный механизм ClientConfig.
+    (нет корневого CA в trust-store runner'а). По умолчанию проверка включена.
+    Штатный механизм ClientConfig (ignore_certificates).
     """
     options = _to_options(cfg)
     client_config = AppiumClientConfig(
         remote_server_addr=cfg.remote_url,
-        ignore_certificates=cfg.insecure_tls,
+        ignore_certificates=not cfg.verify_tls,
     )
     if cfg.access_token:
         client_config.auth_type = AuthType.BEARER
