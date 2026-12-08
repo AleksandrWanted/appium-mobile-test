@@ -27,7 +27,11 @@ class AppConfig(BaseModel):
     """Типизированная модель конфигурации Appium-сессии."""
 
     platform: Literal["android", "ios"]
-    app: str  # путь к сборке или remote URL
+    # Путь к сборке (APK/IPA — устанавливается при создании сессии) ИЛИ
+    # app_package+app_activity (Android: приложение уже установлено, только
+    # запускается — так работает ферма stk.mts-corp.ru: APK там не загружается,
+    # и путь должен существовать на ФС самого Appium-сервера фермы).
+    app: str = ""
     platform_version: str = ""
     device_name: str = ""
     udid: str | None = None
@@ -38,6 +42,12 @@ class AppConfig(BaseModel):
     # Берётся из переменной ACCESS_TOKEN (генерит CI из ISSO); в YAML не заносится —
     # секрет, в git не хранится.
     access_token: str = ""
+    # Пакет и стартовая активность приложения (Android). Заданы вместе с
+    # app: пустым — сессия запускает УЖЕ УСТАНОВЛЕННОЕ приложение
+    # (appActivity задаётся как полное имя: ru.mts.mvats.ui.splash.SplashActivity),
+    # вместо установки APK из app. Так требует ферма stk.mts-corp.ru.
+    app_package: str = ""
+    app_activity: str = ""
     # Проверка TLS-сертификата сервера (гейтвея фермы). true — проверять
     # (дефолт, безопасно); false — отключить для гейтвеев с корпоративным/
     # самоподписанным сертификатом, который не верифицируется окружением

@@ -107,7 +107,29 @@ def _to_options(cfg: AppConfig):
     else:
         raise ValueError(f"Неподдерживаемая платформа: {cfg.platform}")
 
-    opts.app = cfg.app
+    # app_package+app_activity (запуск установленного приложения) или app
+    # (установка APK). Оба сразу — ошибка конфигурации.
+    if cfg.app and (cfg.app_package or cfg.app_activity):
+        raise ValueError(
+            "Заданы и app, и app_package/app_activity — выберите один режим: "
+            "установка APK (app) или запуск установленного приложения "
+            "(app_package + app_activity)"
+        )
+    if cfg.app:
+        opts.app = cfg.app
+    elif cfg.platform == "android":
+        if not (cfg.app_package and cfg.app_activity):
+            raise ValueError(
+                "Установлен режим запуска без APK: нужны ОБА поля "
+                "app_package и app_activity (заданы: "
+                f"app_package={cfg.app_package!r}, app_activity={cfg.app_activity!r})"
+            )
+        opts.set_capability("appPackage", cfg.app_package)
+        opts.set_capability("appActivity", cfg.app_activity)
+    else:
+        raise ValueError(
+            "Не задан ни app, ни app_package/app_activity — нечего запускать"
+        )
     opts.no_reset = cfg.no_reset
     opts.full_reset = cfg.full_reset
     # Android: Appium выдаёт RUNTIME-разрешения через pm grant — системный
@@ -152,21 +174,25 @@ def create_driver(cfg: AppConfig):
             executor, options=options, client_config=client_config
         )
     except WebDriverException as exc:
-        # 401 от гейтвея фермы: capability stk:accessToken в теле /session не
-        # отправлялась (токен не доехал в джобу) или была отклонена. Различаем
-        # прямо в тексте ошибки — диагноз читается в CI-отчёте без настроек.
+        # Подсказка про токен — только для реальных авторизационных отказов
+        # (401). Прочие ошибки сессии (например, «app does not exist» от
+        # фермы) не должны приписывать причину токену.
+        auth_failure = "Authorization Required" in (exc.msg or "") or "401" in (exc.msg or "")
         hint = ""
-        if not cfg.access_token:
+        if auth_failure and not cfg.access_token:
             hint = (
                 "\nПодсказка: access_token пуст — capability stk:accessToken НЕ отправлялась. "
                 "Проверьте, что переменная ACCESS_TOKEN задана в CI/CD variables и доступна джобе "
                 "(protected-переменные не выдаются на unprotected-ветках)."
             )
         else:
-            hint = (
-                f"\nПодсказка: capability stk:accessToken отправлялась (len={len(cfg.access_token)}), "
-                "но сервер её отклонил. Проверьте срок действия ISSO-токена и его права на "
-                "appium-inspector-proxy для этого девайса."
-            )
-        raise WebDriverException(f"{exc.msg}{hint}") from exc
+            if auth_failure:
+                hint = (
+                    f"\nПодсказка: capability stk:accessToken отправлялась (len={len(cfg.access_token)}), "
+                    "но сервер её отклонил. Проверьте срок действия ISSO-токена и его права на "
+                    "appium-inspector-proxy для этого девайса."
+                )
+        if hint:
+            raise WebDriverException(f"{exc.msg}{hint}") from exc
+        raise
     return driver
