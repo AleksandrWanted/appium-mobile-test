@@ -1,8 +1,8 @@
 """Фабрика создания Appium-драйвера по конфигу."""
 from __future__ import annotations
 
-import json
 import logging
+import re
 
 from appium import webdriver
 from appium.options.android import UiAutomator2Options
@@ -13,6 +13,7 @@ from selenium.webdriver.remote.client_config import AuthType
 from appium.webdriver.webdriver import AppiumClientConfig, AppiumConnection
 from config.config import AppConfig
 
+# Логгер используется только в _LoggingAppiumConnection (debug_http=true).
 log = logging.getLogger(__name__)
 
 
@@ -20,14 +21,12 @@ class _LoggingAppiumConnection(AppiumConnection):
     """Транспорт с полным логированием запросов/ответов для разбора 401 на ферме.
 
     Перехватывает _request: до и после вызова родительского метода пишет в лог
-    метод, URL, заголовки (Authorization маскируется до первых/последних 4
-    символов), тело запроса и ответ (статус, тело). Включается через
-    APPIUM_DEBUG_HTTP=true — на проде-прогоне лишний вывод не нужен.
+    метод, URL, заголовки (Authorization маскируется), тело запроса (токен
+    «stk:accessToken» маскируется) и ответ (статус, тело). Включается через
+    debug_http в конфиге — на обычном прогоне лишнего вывода нет.
     """
 
     def _request(self, method, url, body=None):  # noqa: ANN001, ANN202 — сигнатура родителя
-        # Извлекаем заголовки, которые реально уйдут в запрос — те же,
-        # что собирает родительский _request (base + auth).
         headers: dict = {}
         try:
             from urllib.parse import urlparse
@@ -57,10 +56,21 @@ class _LoggingAppiumConnection(AppiumConnection):
                     out[k] = v
             return out
 
+        def _mask_body(b) -> str:
+            s = b if isinstance(b, str) else str(b)
+            # Токен фермы в теле (/session) не печатаем целиком — только хвост
+            s = re.sub(
+                r'("stk:accessToken"\s*:\s*")([^"]+)(")',
+                lambda m: f"{m.group(1)}<masked …{m.group(2)[-4:]}>{m.group(3)}",
+                s,
+            )
+            return s[:2000]
+
         log.info("HTTP → %s %s", method, url)
         log.info("HTTP → headers: %s", _mask(headers))
         if body:
-            log.info("HTTP → body: %s", body if isinstance(body, str) else str(body)[:2000])
+            log.info("HTTP → body: %s", _mask_body(body))
+
 
         # Родитель при HTTP-статусе >= 400 возвращаем dict вместо объекта с
         # .status/.data (case-handler'ы selenium) — разбираем оба вида.
@@ -111,10 +121,9 @@ def _to_options(cfg: AppConfig):
 def create_driver(cfg: AppConfig):
     """Создаёт и возвращает driver, подключённый к Appium-серверу.
 
-    Если cfg.access_token задан — во все HTTP-запросы сессии добавляется
-    «Authorization: Bearer <token>» (AppiumClientConfig, AuthType.BEARER):
-    гейтвей/ферма пропускает команды только с ним, без него /status может
-    отвечать 401 — и сессия не создаётся.
+    Если cfg.access_token задан — capability «stk:accessToken» добавляется
+    в alwaysMatch POST /session: так требует гейтвей фермы stk.mts-corp.ru
+    (инструкция) — токен передаётся В ТЕЛЕ запроса.
 
     Если cfg.verify_tls=false — проверка TLS-сертификата сервера отключается
     (cert_reqs=CERT_NONE в urllib3-pool): нужно для гейтвеев с корпоративным
@@ -123,20 +132,15 @@ def create_driver(cfg: AppConfig):
     Штатный механизм ClientConfig (ignore_certificates).
     """
     options = _to_options(cfg)
+    if cfg.access_token:
+        # Токен фермы — как capability сенсорного префикса stk: (обычный
+        # vendor-префикс W3C): попадёт в capabilities запроса /session.
+        options.set_capability("stk:accessToken", cfg.access_token)
     client_config = AppiumClientConfig(
         remote_server_addr=cfg.remote_url,
         ignore_certificates=not cfg.verify_tls,
     )
-    if cfg.access_token:
-        client_config.auth_type = AuthType.BEARER
-        client_config.token = cfg.access_token
 
-    log.info(
-        "create_driver: url=%s bearer=%s tls_verify=%s",
-        cfg.remote_url,
-        f"yes (len={len(cfg.access_token)})" if cfg.access_token else "NO — Authorization не будет отправлен",
-        cfg.verify_tls,
-    )
     # При debug_http=true создаём сессию через логирующий транспорт:
     # каждый HTTP-запрос и ответ попадёт в лог (Authorization маскируется).
     # Флаг берётся из конфига (YAML/переменная APPIUM_DEBUG_HTTP).
@@ -148,21 +152,21 @@ def create_driver(cfg: AppConfig):
             executor, options=options, client_config=client_config
         )
     except WebDriverException as exc:
-        # 401 'Authorization Required' имел две неотличимые причины: заголовок
-        # вообще не отправлялся (токен не доехал в переменные джобы) или был
-        # отклонён фермой. Различаем их прямо в тексте ошибки, чтобы диагноз
-        # читался в CI-отчёте без настройки логирования.
+        # 401 от гейтвея фермы: capability stk:accessToken в теле /session не
+        # отправлялась (токен не доехал в джобу) или была отклонена. Различаем
+        # прямо в тексте ошибки — диагноз читается в CI-отчёте без настроек.
         hint = ""
         if not cfg.access_token:
             hint = (
-                "\nПодсказка: access_token пуст — Authorization-заголовок НЕ отправлялся. "
+                "\nПодсказка: access_token пуст — capability stk:accessToken НЕ отправлялась. "
                 "Проверьте, что переменная ACCESS_TOKEN задана в CI/CD variables и доступна джобе "
                 "(protected-переменные не выдаются на unprotected-ветках)."
             )
         else:
             hint = (
-                f"\nПодсказка: Bearer-токен отправлялся (len={len(cfg.access_token)}), но сервер его отклонил. "
-                "Проверьте срок действия токена и то, что гейтвей ожидает именно Bearer-auth."
+                f"\nПодсказка: capability stk:accessToken отправлялась (len={len(cfg.access_token)}), "
+                "но сервер её отклонил. Проверьте срок действия ISSO-токена и его права на "
+                "appium-inspector-proxy для этого девайса."
             )
         raise WebDriverException(f"{exc.msg}{hint}") from exc
     return driver

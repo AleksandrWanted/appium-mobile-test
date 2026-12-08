@@ -32,10 +32,11 @@ class AppConfig(BaseModel):
     device_name: str = ""
     udid: str | None = None
     remote_url: str = "http://127.0.0.1:4723"
-    # Bearer-токен фермы/гейтвея (Authorization: Bearer ...) для remote_url.
-    # Пустая строка — авторизация не нужна (локальный Appium). Берётся из
-    # переменной ACCESS_TOKEN (генерит CI или указывает пользователь); в YAML
-    # не заносится — секрет, в git не хранится.
+    # Токен для фермы stk.mts-corp.ru (appium-inspector-proxy): прокси читает
+    # его из capability «stk:accessToken» тела POST /session (см. инструкцию хаба).
+    # Пустая строка — не отправлять.
+    # Берётся из переменной ACCESS_TOKEN (генерит CI из ISSO); в YAML не заносится —
+    # секрет, в git не хранится.
     access_token: str = ""
     # Проверка TLS-сертификата сервера (гейтвея фермы). true — проверять
     # (дефолт, безопасно); false — отключить для гейтвеев с корпоративным/
@@ -107,7 +108,6 @@ def load_config(name: str | None = None) -> AppConfig:
     """
     name = name or os.getenv("APP_CONFIG", "android.local")
     path = CONFIG_DIR / f"{name}.yaml"
-    log.info("load_config: path=%s (exists=%s)", path, path.exists())
 
     raw: dict = {}
     if path.exists():
