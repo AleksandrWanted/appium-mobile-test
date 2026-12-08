@@ -25,6 +25,11 @@ ruff = ">=0.6.0"
 [tool.pytest.ini_options]
 testpaths = ["tests"]
 addopts = "-ra --strict-markers --alluredir=reports/allure-results"
+# Логи: с какого уровня собирать записи за тестом (Captured log call показывает
+# их в отчёте упавшего теста; live-log в консоль включается опционально через
+# -o log_cli_level=INFO). INFO нужен, чтобы HTTP-лог фермы (debug_http в конфиге)
+# и логи page objects попадали в CI-отчёт даже у ПРОХОДЯЩИХ тестов.
+log_level = "INFO"
 markers = [
     "android: тесты для платформы Android",
     "ios: тесты для платформы iOS",

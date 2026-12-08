@@ -1,6 +1,7 @@
 """Фабрика создания Appium-драйвера по конфигу."""
 from __future__ import annotations
 
+import json
 import logging
 
 from appium import webdriver
@@ -9,10 +10,72 @@ from appium.options.ios import XCUITestOptions
 from selenium.common.exceptions import WebDriverException
 from selenium.webdriver.remote.client_config import AuthType
 
-from appium.webdriver.webdriver import AppiumClientConfig
+from appium.webdriver.webdriver import AppiumClientConfig, AppiumConnection
 from config.config import AppConfig
 
 log = logging.getLogger(__name__)
+
+
+class _LoggingAppiumConnection(AppiumConnection):
+    """Транспорт с полным логированием запросов/ответов для разбора 401 на ферме.
+
+    Перехватывает _request: до и после вызова родительского метода пишет в лог
+    метод, URL, заголовки (Authorization маскируется до первых/последних 4
+    символов), тело запроса и ответ (статус, тело). Включается через
+    APPIUM_DEBUG_HTTP=true — на проде-прогоне лишний вывод не нужен.
+    """
+
+    def _request(self, method, url, body=None):  # noqa: ANN001, ANN202 — сигнатура родителя
+        # Извлекаем заголовки, которые реально уйдут в запрос — те же,
+        # что собирает родительский _request (base + auth).
+        headers: dict = {}
+        try:
+            from urllib.parse import urlparse
+
+            from selenium.webdriver.remote.remote_connection import RemoteConnection
+
+            headers = RemoteConnection.get_remote_connection_headers(
+                urlparse(url), self._client_config.keep_alive
+            )
+            auth = self._client_config.get_auth_header()
+            if auth:
+                headers.update(auth)
+        except Exception:  # noqa: BLE001 — логирование не должно ломать запрос
+            headers = {}
+
+        def _mask(h: dict) -> dict:
+            out = {}
+            for k, v in h.items():
+                if k.lower() == "authorization" and isinstance(v, str):
+                    # Bearer <token> → Bearer …xyzw (секрет целиком не печатаем)
+                    parts = v.split(" ", 1)
+                    out[k] = (
+                        f"{parts[0]} …{parts[1][-4:]}" if len(parts) == 2 and len(parts[1]) > 12
+                        else "<masked>"
+                    )
+                else:
+                    out[k] = v
+            return out
+
+        log.info("HTTP → %s %s", method, url)
+        log.info("HTTP → headers: %s", _mask(headers))
+        if body:
+            log.info("HTTP → body: %s", body if isinstance(body, str) else str(body)[:2000])
+
+        # Родитель при HTTP-статусе >= 400 возвращаем dict вместо объекта с
+        # .status/.data (case-handler'ы selenium) — разбираем оба вида.
+        response = super()._request(method, url, body=body)
+
+        if isinstance(response, dict):
+            log.info("HTTP ← status: %s", response.get("status"))
+            log.info("HTTP ← body: %s", str(response.get("value"))[:2000])
+        else:
+            log.info("HTTP ← status: %s", response.status)
+            try:
+                log.info("HTTP ← body: %s", response.data.decode("utf-8", errors="replace")[:2000])
+            except Exception:  # noqa: BLE001
+                log.info("HTTP ← body: <не удалось декодировать>")
+        return response
 
 
 def _to_options(cfg: AppConfig):
@@ -74,15 +137,21 @@ def create_driver(cfg: AppConfig):
         f"yes (len={len(cfg.access_token)})" if cfg.access_token else "NO — Authorization не будет отправлен",
         cfg.verify_tls,
     )
+    # При debug_http=true создаём сессию через логирующий транспорт:
+    # каждый HTTP-запрос и ответ попадёт в лог (Authorization маскируется).
+    # Флаг берётся из конфига (YAML/переменная APPIUM_DEBUG_HTTP).
+    executor: str | AppiumConnection = cfg.remote_url
+    if cfg.debug_http:
+        executor = _LoggingAppiumConnection(client_config=client_config)
     try:
         driver = webdriver.Remote(
-            cfg.remote_url, options=options, client_config=client_config
+            executor, options=options, client_config=client_config
         )
     except WebDriverException as exc:
         # 401 'Authorization Required' имел две неотличимые причины: заголовок
         # вообще не отправлялся (токен не доехал в переменные джобы) или был
-        # отклонён фермой. В Norseитках diffа на bearer прямо в текст ошибки,
-        # чтобы диагноз читался в CI-отчёте без настройки логирования.
+        # отклонён фермой. Различаем их прямо в тексте ошибки, чтобы диагноз
+        # читался в CI-отчёте без настройки логирования.
         hint = ""
         if not cfg.access_token:
             hint = (

@@ -41,8 +41,13 @@ class AppConfig(BaseModel):
     # (дефолт, безопасно); false — отключить для гейтвеев с корпоративным/
     # самоподписанным сертификатом, который не верифицируется окружением
     # runner'а (cert_reqs=CERT_NONE в urllib3-pool). Управляется через
-    # APPIUM_VERIFY_TLS / APPIUM_VERIFY_TLS=false.
+    # YAML (verify_tls: false) или env APPIUM_VERIFY_TLS.
     verify_tls: bool = True
+    # Полное HTTP-логирование Appium-сессии: каждый запрос (метод, URL,
+    # заголовки — Authorization маскируется) и ответ (статус, тело) — в лог.
+    # Для разбора отказов фермы (401 и пр.). Разбирается в factory.py.
+    # Управляется через YAML (debug_http: true) или env APPIUM_DEBUG_HTTP.
+    debug_http: bool = False
     # Доп. возможности, общие для обеих платформ
     no_reset: bool = True
     full_reset: bool = False
